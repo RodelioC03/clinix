@@ -1,21 +1,20 @@
-import type { Appointment, Consult, Patient, User } from "@prisma/client";
+import type { Appointment, Consult, Patient, Role, User } from "@prisma/client";
 
 type PatientWithUser = Patient & {
   user: Pick<User, "email"> | null;
 };
 
-export function serializePatient(patient: PatientWithUser) {
+export function serializePatient(patient: PatientWithUser, role: Role) {
+  const demographics = {
+    id: patient.id, patientNo: patient.patientNo, fullName: patient.fullName, dob: toDateInput(patient.dob),
+    sex: patient.sex, civilStatus: patient.civilStatus, contact: patient.contact, address: patient.address, occupation: patient.occupation,
+    preferredName: patient.preferredName, email: patient.email, language: patient.language, contactPreference: patient.contactPreference,
+    emergencyName: patient.emergencyName, emergencyRelationship: patient.emergencyRelationship, emergencyPhone: patient.emergencyPhone,
+  };
+  if (role === "RECEPTIONIST") return demographics;
   return {
-    id: patient.id,
-    patientNo: patient.patientNo,
+    ...demographics,
     accountEmail: patient.user?.email ?? "",
-    fullName: patient.fullName,
-    dob: toDateInput(patient.dob),
-    sex: patient.sex,
-    civilStatus: patient.civilStatus,
-    contact: patient.contact,
-    address: patient.address,
-    occupation: patient.occupation,
     allergies: patient.allergies,
     pmh: patient.pmh,
     pmhOther: patient.pmhOther,
@@ -36,6 +35,8 @@ export function serializeConsult(consult: Consult) {
     encounterNo: consult.encounterNo,
     patientId: consult.patientId,
     dateTime: formatDateTime(consult.dateTime),
+    dateTimeIso: consult.dateTime.toISOString(),
+    clinicianName: consult.clinicianName,
     chiefComplaint: consult.chiefComplaint,
     subjective: consult.subjective,
     objective: consult.objective,
@@ -52,14 +53,27 @@ export function serializeConsult(consult: Consult) {
   };
 }
 
-export function serializeAppointment(appointment: Appointment) {
+export function serializeAppointment(appointment: Appointment & { provider?: { displayName: string } | null }, role: Role) {
   return {
     id: appointment.id,
     patientId: appointment.patientId,
     preferredDate: toDateInput(appointment.preferredDate),
     preferredTime: appointment.preferredTime,
-    reason: appointment.reason,
+    reason: role === "RECEPTIONIST" ? "" : appointment.reason,
     status: appointment.status,
+    providerId: appointment.providerId,
+    providerName: appointment.provider?.displayName ?? "",
+    visitType: appointment.visitType,
+    location: appointment.location,
+    room: appointment.room,
+    duration: appointment.duration,
+    ...(role === "PATIENT" ? {} : {
+      administrativeNote: appointment.administrativeNote,
+      reminderPreference: appointment.reminderPreference,
+      reminderStatus: appointment.reminderStatus,
+      cancellationReason: appointment.cancellationReason,
+      revision: appointment.revision,
+    }),
   };
 }
 

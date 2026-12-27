@@ -84,7 +84,7 @@ export async function requireSession(request: Request) {
   return { session, response: null };
 }
 
-export async function requireRole(request: Request, roles: Role[]) {
+export async function requireRole(request: Request, roles: readonly Role[]) {
   const { session, response } = await requireSession(request);
   if (!session) return { session: null, response };
 

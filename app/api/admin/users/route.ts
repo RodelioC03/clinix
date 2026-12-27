@@ -10,7 +10,7 @@ const staffSchema = z.object({
   displayName: z.string().trim().min(2),
   email: z.string().email(),
   password: z.string().min(8),
-  role: z.enum(["ADMIN", "DOCTOR"]),
+  role: z.enum(["ADMIN", "DOCTOR", "RECEPTIONIST"]),
   mfaEnabled: z.boolean().optional().default(false),
 });
 
@@ -24,7 +24,7 @@ export async function GET(request: Request) {
   if (!session) return response;
 
   const users = await prisma.user.findMany({
-    where: { role: { in: ["ADMIN", "DOCTOR"] } },
+    where: { role: { in: ["ADMIN", "DOCTOR", "RECEPTIONIST"] } },
     orderBy: { createdAt: "desc" },
     select: {
       id: true,
@@ -106,7 +106,7 @@ export async function PATCH(request: Request) {
   }
 
   const target = await prisma.user.findFirst({
-    where: { id: parsed.data.id, role: { in: ["ADMIN", "DOCTOR"] } },
+    where: { id: parsed.data.id, role: { in: ["ADMIN", "DOCTOR", "RECEPTIONIST"] } },
     select: { id: true, email: true, role: true, disabledAt: true },
   });
   if (!target) {

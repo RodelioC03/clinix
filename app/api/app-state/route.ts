@@ -30,23 +30,25 @@ export async function GET(request: Request) {
   });
   const patientIds = patients.map((patient) => patient.id);
 
-  const consults = await prisma.consult.findMany({
-    where: { patientId: { in: patientIds } },
+  const role = session.user.role;
+  const consults = role === "RECEPTIONIST" ? [] : await prisma.consult.findMany({
+    where: { patientId: { in: patientIds }, ...(role === "PATIENT" ? { saved: true } : {}) },
     orderBy: { dateTime: "desc" },
   });
 
   const appointments = await prisma.appointment.findMany({
     where: { patientId: { in: patientIds } },
+    include: { provider: { select: { displayName: true } } },
     orderBy: { preferredDate: "asc" },
   });
 
   return Response.json({
-    patients: patients.map(serializePatient),
+    patients: patients.map((patient) => serializePatient(patient, role)),
     consults: consults.map(serializeConsult),
-    appointments: appointments.map(serializeAppointment),
+    appointments: appointments.map((entry) => serializeAppointment(entry, role)),
     settings: {
       ...settings,
       mfaEnabled: session.user.mfaEnabled,
     },
-  });
+  }, { headers: { "Cache-Control": "no-store" } });
 }

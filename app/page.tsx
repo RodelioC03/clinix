@@ -1,12 +1,18 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { PatientRecord } from "./patient-record";
+import { Scheduler } from "./scheduler";
+import { clinicFetch } from "./clinic-ui";
+import type { ClinicalChart } from "@/lib/chart";
+import { statusLabels } from "@/lib/clinic";
+import type { AppointmentEntry, BookingStatus } from "@/lib/clinic";
 
-type Role = "DOCTOR" | "ADMIN" | "PATIENT";
-type DoctorView = "Dashboard" | "Search" | "NewPatient" | "Chart" | "Consult" | "Today" | "FollowUps" | "Staff" | "Settings";
+type Role = "DOCTOR" | "ADMIN" | "PATIENT" | "RECEPTIONIST";
+type DoctorView = "Dashboard" | "Search" | "NewPatient" | "Chart" | "Consult" | "Today" | "Scheduler" | "Staff" | "Settings";
 type PatientView = "Home" | "Appointments" | "Records" | "Prescriptions" | "Profile" | "Settings";
 type Panel = "none" | "prescription" | "lab" | "imaging" | "certificate" | "referral" | "follow-up";
-type Status = "Pending" | "Scheduled" | "Completed" | "Cancelled";
+type Status = BookingStatus;
 
 type PmhKey = "HTN" | "DM" | "Asthma" | "CKD" | "Dyslipidemia" | "CAD" | "Stroke" | "TB" | "Others";
 type FamilyKey = "HTN" | "DM" | "CAD" | "Stroke" | "Cancer";
@@ -68,6 +74,8 @@ type Consult = {
   encounterNo?: string;
   patientId: string;
   dateTime: string;
+  dateTimeIso?: string;
+  clinicianName?: string;
   chiefComplaint: string;
   subjective: string;
   objective: string;
@@ -83,14 +91,7 @@ type Consult = {
   saved: boolean;
 };
 
-type AppointmentRequest = {
-  id: string;
-  patientId: string;
-  preferredDate: string;
-  preferredTime: string;
-  reason: string;
-  status: Status;
-};
+type AppointmentRequest = AppointmentEntry;
 
 type Settings = {
   darkMode: boolean;
@@ -118,7 +119,7 @@ type Session = {
 type StaffUser = {
   id: string;
   email: string;
-  role: "ADMIN" | "DOCTOR";
+  role: "ADMIN" | "DOCTOR" | "RECEPTIONIST";
   displayName: string;
   mfaEnabled: boolean;
   disabledAt: string | null;
@@ -319,12 +320,14 @@ const initialState: AppState = {
 };
 
 export default function Home() {
-  const [state, setState] = useState<AppState>(initialState);
+  const [state, setState] = useState<AppState>({ ...initialState, patients: [], consults: [], appointments: [] });
   const [session, setSession] = useState<Session | null>(null);
   const [doctorView, setDoctorView] = useState<DoctorView>("Dashboard");
   const [patientView, setPatientView] = useState<PatientView>("Home");
-  const [activePatientId, setActivePatientId] = useState(initialPatients[0].id);
-  const [draft, setDraft] = useState<Consult>(() => newConsult(initialPatients[0].id));
+  const [activePatientId, setActivePatientId] = useState("");
+  const [draft, setDraft] = useState<Consult>(() => newConsult(""));
+  const [schedulerPatient, setSchedulerPatient] = useState<string>();
+  const [bookingRegistration, setBookingRegistration] = useState(false);
   const [query, setQuery] = useState("");
   const [panel, setPanel] = useState<Panel>("none");
   const [notice, setNotice] = useState("");
@@ -349,9 +352,8 @@ export default function Home() {
         const payload = await apiJson<{ user: ApiUser | null }>("/api/auth/session");
         if (!payload.user) return;
         const nextSession = sessionFromUser(payload.user);
-        setSession(nextSession);
         const appState = await apiJson<AppState>("/api/app-state");
-        const firstPatientId = appState.patients[0]?.id ?? initialPatients[0].id;
+        const firstPatientId = appState.patients[0]?.id ?? "";
         setState((current) => ({
           ...appState,
           settings: {
@@ -361,6 +363,8 @@ export default function Home() {
         }));
         setActivePatientId(firstPatientId);
         setDraft(newConsult(firstPatientId));
+        setDoctorView(staffViewFromLocation(nextSession.role));
+        setSession(nextSession);
       } catch {
         setNotice("Database auth is not ready. Check DATABASE_URL and run Prisma migration/seed.");
       }
@@ -373,16 +377,17 @@ export default function Home() {
   }, [state.settings.darkMode]);
 
   const activePatient = state.patients.find((patient) => patient.id === activePatientId) ?? state.patients[0];
-  const currentUserPatient = state.patients.find((patient) => patient.id === session?.patientId) ?? state.patients[0];
+  const currentUserPatient = state.patients.find((patient) => patient.id === session?.patientId);
+  const receptionist = session?.role === "RECEPTIONIST";
   const filteredPatients = state.patients.filter((patient) =>
-    [patient.fullName, patient.patientNo ?? patient.id, patient.contact].some((value) => value.toLowerCase().includes(query.toLowerCase())),
+    [patient.fullName, patient.patientNo ?? patient.id, patient.contact, patient.dob].some((value) => value.toLowerCase().includes(query.trim().toLowerCase())),
   );
   const pendingFollowUps = state.appointments.filter((item) => item.status === "Pending");
 
   async function loadAppState(nextSession = session) {
     if (!nextSession) return;
     const payload = await apiJson<AppState>("/api/app-state");
-    const firstPatientId = payload.patients[0]?.id ?? initialPatients[0].id;
+    const firstPatientId = payload.patients[0]?.id ?? "";
     setState((current) => ({
       ...payload,
       settings: {
@@ -403,10 +408,11 @@ export default function Home() {
         body: JSON.stringify({ email: loginEmail, password: loginPassword }),
       });
       const nextSession = sessionFromUser(payload.user);
-      setSession(nextSession);
-      setDoctorView("Dashboard");
+      setDoctorView(staffViewFromLocation(nextSession.role));
       setPatientView("Home");
       await loadAppState(nextSession);
+      setSession(nextSession);
+      setLoginPassword("");
       setNotice(nextSession.role === "PATIENT" ? "Patient portal opened securely." : "Clinic workspace opened securely.");
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Unable to sign in.");
@@ -460,9 +466,9 @@ export default function Home() {
       const payload = await apiJson<{ patient: Patient }>("/api/patients", {
         method: "POST",
         body: JSON.stringify({
-          accountEmail: String(formData.get("email") ?? "").trim(),
+          email: String(formData.get("email") ?? "").trim(),
           fullName,
-          dob: String(formData.get("dob") ?? "1990-01-01"),
+          dob: String(formData.get("dob") ?? ""),
           sex: String(formData.get("sex") ?? "M"),
           civilStatus: String(formData.get("civilStatus") ?? ""),
           contact: String(formData.get("contact") ?? ""),
@@ -478,7 +484,11 @@ export default function Home() {
       setState((current) => ({ ...current, patients: [...current.patients, payload.patient] }));
       setActivePatientId(payload.patient.id);
       setDraft(newConsult(payload.patient.id));
-      setDoctorView("Chart");
+      if (bookingRegistration) {
+        setSchedulerPatient(payload.patient.id);
+        setBookingRegistration(false);
+        setDoctorView("Scheduler");
+      } else setDoctorView("Chart");
       setNotice("New patient created. Chart is ready.");
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Unable to create patient.");
@@ -492,17 +502,23 @@ export default function Home() {
     setPanel("none");
   }
 
-  function updatePatient(patch: Partial<Patient>) {
+  async function saveDemographics(patch: Record<string, string>) {
     if (!activePatient) return;
-    const nextPatient = { ...activePatient, ...patch };
+    const { patient } = await apiJson<{ patient: Patient }>("/api/patients", {
+      method: "PATCH", body: JSON.stringify({ id: activePatient.id, ...patch }),
+    });
+    setState((current) => ({ ...current, patients: current.patients.map((item) => item.id === patient.id ? patient : item) }));
+  }
+
+  async function updatePatient(patch: Partial<Patient>) {
+    if (!activePatient) return;
+    const { patient: nextPatient } = await apiJson<{ patient: Patient }>("/api/patients", {
+      method: "PATCH", body: JSON.stringify({ id: activePatient.id, ...patch }),
+    });
     setState((current) => ({
       ...current,
       patients: current.patients.map((patient) => (patient.id === activePatient.id ? nextPatient : patient)),
     }));
-    void apiJson<{ patient: Patient }>("/api/patients", {
-      method: "PATCH",
-      body: JSON.stringify(nextPatient),
-    }).catch((error) => setNotice(error instanceof Error ? error.message : "Unable to save patient changes."));
   }
 
   function updatePatientById(patientId: string, patch: Partial<Patient>) {
@@ -515,7 +531,7 @@ export default function Home() {
     }));
     void apiJson<{ patient: Patient }>("/api/patients", {
       method: "PATCH",
-      body: JSON.stringify(nextPatient),
+      body: JSON.stringify({ id: patientId, ...patch }),
     }).catch((error) => setNotice(error instanceof Error ? error.message : "Unable to save profile changes."));
   }
 
@@ -523,8 +539,10 @@ export default function Home() {
     setDraft((current) => ({ ...current, ...patch }));
   }
 
-  async function saveAll() {
-    const saved = { ...draft, saved: true };
+  async function saveAll(sign: boolean) {
+    if (isBusy || draft.saved) return;
+    const saved = { ...draft, dateTime: draft.dateTimeIso, sign };
+    setIsBusy(true);
     try {
       const payload = await apiJson<{ consult: Consult }>("/api/consults", {
         method: "POST",
@@ -534,14 +552,14 @@ export default function Home() {
         ...current,
         consults: upsertConsult(current.consults, payload.consult),
         patients: current.patients.map((patient) =>
-          patient.id === payload.consult.patientId ? { ...patient, lastVisit: payload.consult.dateTime } : patient,
+          patient.id === payload.consult.patientId && payload.consult.saved ? { ...patient, lastVisit: payload.consult.dateTime } : patient,
         ),
       }));
       setDraft(payload.consult);
-      setNotice("SOAP, labs, prescriptions, and certificate saved together.");
+      setNotice(payload.consult.saved ? "Encounter signed." : "Encounter draft saved.");
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Unable to save consult.");
-    }
+    } finally { setIsBusy(false); }
   }
 
   function addOrder(name: string) {
@@ -573,25 +591,31 @@ export default function Home() {
     }
   }
 
-  async function updateAppointment(id: string, status: Status) {
+  function mergeAppointment(entry: AppointmentEntry) {
     setState((current) => ({
       ...current,
-      appointments: current.appointments.map((item) => (item.id === id ? { ...item, status } : item)),
+      appointments: [entry, ...current.appointments.filter((item) => item.id !== entry.id)],
     }));
-    try {
-      await apiJson<{ appointment: AppointmentRequest }>("/api/appointments", {
-        method: "PATCH",
-        body: JSON.stringify({ id, status }),
-      });
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Unable to update appointment.");
-      await loadAppState();
-    }
+  }
+
+  function openEncounter(consult: Consult) {
+    setDraft(consult); setActivePatientId(consult.patientId); setPanel("none"); setDoctorView("Consult");
+  }
+
+  function goTo(view: DoctorView) {
+    setSchedulerPatient(undefined);
+    setBookingRegistration(false);
+    setDoctorView(view);
   }
 
   async function signOut() {
     await apiJson("/api/auth/logout", { method: "POST" }).catch(() => undefined);
     setSession(null);
+    setState((current) => ({ ...current, patients: [], consults: [], appointments: [] }));
+    setActivePatientId("");
+    setDraft(newConsult(""));
+    setSchedulerPatient(undefined);
+    setBookingRegistration(false);
     setDoctorView("Dashboard");
     setPatientView("Home");
     setNotice("");
@@ -642,26 +666,27 @@ export default function Home() {
         toggleDark={() => setState((current) => ({ ...current, settings: { ...current.settings, darkMode: !current.settings.darkMode } }))}
       >
         {notice && <Notice text={notice} onClose={() => setNotice("")} />}
-        {patientView === "Home" && (
+        {!currentUserPatient && <p className="empty-state">No patient record is linked to this account.</p>}
+        {patientView === "Home" && currentUserPatient && (
           <PatientHome
             patient={currentUserPatient}
             appointments={state.appointments.filter((item) => item.patientId === currentUserPatient.id)}
             setView={setPatientView}
           />
         )}
-        {patientView === "Appointments" && (
+        {patientView === "Appointments" && currentUserPatient && (
           <PatientAppointments
             appointments={state.appointments.filter((item) => item.patientId === currentUserPatient.id)}
             requestAppointment={requestAppointment}
           />
         )}
-        {patientView === "Records" && (
+        {patientView === "Records" && currentUserPatient && (
           <PatientRecords consults={state.consults.filter((item) => item.patientId === currentUserPatient.id)} />
         )}
-        {patientView === "Prescriptions" && (
+        {patientView === "Prescriptions" && currentUserPatient && (
           <PatientPrescriptions consults={state.consults.filter((item) => item.patientId === currentUserPatient.id)} />
         )}
-        {patientView === "Profile" && (
+        {patientView === "Profile" && currentUserPatient && (
           <PatientProfile patient={currentUserPatient} update={(patch) => updatePatientById(currentUserPatient.id, patch)} />
         )}
         {patientView === "Settings" && (
@@ -675,31 +700,40 @@ export default function Home() {
     <Shell
       brand={state.settings.clinicName}
       darkMode={state.settings.darkMode}
-      nav={session.role === "ADMIN" ? ["Dashboard", "Search", "NewPatient", "Chart", "Consult", "Today", "FollowUps", "Staff", "Settings"] : ["Dashboard", "Search", "NewPatient", "Chart", "Consult", "Today", "FollowUps", "Settings"]}
+      nav={receptionist ? ["Scheduler", "Search", "NewPatient", "Chart"] : ["Dashboard", "Search", "NewPatient", "Chart", "Consult", "Today", "Scheduler", ...(session.role === "ADMIN" ? ["Staff"] : []), "Settings"]}
       active={doctorView}
-      setActive={(view) => setDoctorView(view as DoctorView)}
+      setActive={(view) => goTo(view as DoctorView)}
       onSignOut={signOut}
       toggleDark={() => setState((current) => ({ ...current, settings: { ...current.settings, darkMode: !current.settings.darkMode } }))}
     >
       {notice && <Notice text={notice} onClose={() => setNotice("")} />}
-      {doctorView === "Dashboard" && (
+      {doctorView === "Dashboard" && !receptionist && (
         <DoctorDashboard pendingCount={pendingFollowUps.length} setView={setDoctorView} startNew={() => activePatient ? openPatient(activePatient.id, "Consult") : setDoctorView("NewPatient")} />
       )}
       {doctorView === "Search" && (
-        <PatientSearch query={query} setQuery={setQuery} patients={filteredPatients} openPatient={openPatient} />
+        <PatientSearch query={query} setQuery={setQuery} patients={filteredPatients} openPatient={openPatient} receptionist={receptionist} />
       )}
       {doctorView === "NewPatient" && (
-        <NewPatientForm createPatient={createPatient} />
+        <NewPatientForm createPatient={createPatient} receptionist={receptionist} />
       )}
       {doctorView === "Chart" && (
-        activePatient ? <ChartView patient={activePatient} updatePatient={updatePatient} startConsult={() => setDoctorView("Consult")} /> : <EmptyPatientState setView={setDoctorView} />
+        activePatient ? <PatientRecord key={activePatient.id} patient={activePatient} clinicalAccess={!receptionist}
+          appointments={state.appointments.filter((item) => item.patientId === activePatient.id)}
+          encounters={state.consults.filter((item) => item.patientId === activePatient.id)} onBack={() => goTo("Search")}
+          onBook={() => { setSchedulerPatient(activePatient.id); setDoctorView("Scheduler"); }}
+          onConsult={() => openPatient(activePatient.id, "Consult")}
+          onOpen={(id) => { const consult = state.consults.find((entry) => entry.id === id); if (consult) openEncounter(consult); }}
+          onDemographics={saveDemographics}
+          history={!receptionist ? <MedicalHistory key={activePatient.id} patient={activePatient} save={updatePatient} /> : null}
+        /> : <EmptyPatientState setView={setDoctorView} />
       )}
-      {doctorView === "Consult" && (
+      {doctorView === "Consult" && !receptionist && (
         activePatient ? (
           <ConsultView
             addOrder={addOrder}
             addPrescription={addPrescription}
             draft={draft}
+            isBusy={isBusy}
             panel={panel}
             patient={activePatient}
             saveAll={saveAll}
@@ -708,16 +742,18 @@ export default function Home() {
           />
         ) : <EmptyPatientState setView={setDoctorView} />
       )}
-      {doctorView === "Today" && (
-        <TodayConsults consults={state.consults} patients={state.patients} open={(consult) => { setDraft(consult); setActivePatientId(consult.patientId); setDoctorView("Consult"); }} />
+      {doctorView === "Today" && !receptionist && (
+        <TodayConsults consults={state.consults} patients={state.patients} open={openEncounter} />
       )}
-      {doctorView === "FollowUps" && (
-        <FollowUps appointments={state.appointments} patients={state.patients} updateAppointment={updateAppointment} />
+      {doctorView === "Scheduler" && (
+        <Scheduler patients={state.patients} role={session.role} userId={session.id} initialPatientId={schedulerPatient}
+          openPatient={openPatient} startVisit={(id) => openPatient(id, "Consult")} onChanged={mergeAppointment}
+          register={() => { setBookingRegistration(true); setDoctorView("NewPatient"); }} />
       )}
       {doctorView === "Staff" && session.role === "ADMIN" && (
         <StaffAccounts currentUserId={session.id} onNotice={setNotice} />
       )}
-      {doctorView === "Settings" && (
+      {doctorView === "Settings" && !receptionist && (
         <DoctorSettings
           settings={state.settings}
           update={(patch) => setState((current) => ({ ...current, settings: { ...current.settings, ...patch } }))}
@@ -754,7 +790,7 @@ function Shell({
       </aside>
       <section className="app-main">
         <header className="app-header">
-          <div><strong>{active}</strong><span>Solo clinic mode</span></div>
+          <div><strong>{formatLabel(active)}</strong><span>Clinic workspace</span></div>
           <div className="header-actions"><button onClick={toggleDark}>{darkMode ? "Light" : "Dark"}</button><button onClick={onSignOut}>Sign out</button></div>
         </header>
         <div className="app-content">{children}</div>
@@ -771,7 +807,7 @@ function DoctorDashboard({ pendingCount, setView, startNew }: { pendingCount: nu
         <button onClick={() => setView("Search")}><strong>Search patient</strong><span>Name, ID, contact</span></button>
         <button onClick={() => setView("NewPatient")}><strong>New patient</strong><span>Add essential demographics</span></button>
         <button onClick={() => setView("Today")}><strong>Today&apos;s consults</strong><span>Open saved encounters</span></button>
-        <button onClick={() => setView("FollowUps")}><strong>Pending follow-ups</strong><span>{pendingCount} requests waiting</span></button>
+        <button onClick={() => setView("Scheduler")}><strong>Appointment scheduler</strong><span>{pendingCount} requests waiting</span></button>
       </section>
     </section>
   );
@@ -790,18 +826,18 @@ function EmptyPatientState({ setView }: { setView: (view: DoctorView) => void })
   );
 }
 
-function PatientSearch({ openPatient, patients, query, setQuery }: { openPatient: (id: string, view?: DoctorView) => void; patients: Patient[]; query: string; setQuery: (value: string) => void }) {
+function PatientSearch({ openPatient, patients, query, setQuery, receptionist }: { openPatient: (id: string, view?: DoctorView) => void; patients: Patient[]; query: string; setQuery: (value: string) => void; receptionist: boolean }) {
   return (
     <section className="page-stack">
       <PageTitle title="Patient Search" detail="Search bar only. One click opens the chart." />
-      <input className="hero-search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search by name, patient ID, or contact..." />
+      <input className="hero-search" aria-label="Find a patient" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search by name, DOB, MRN, or phone..." />
       <section className="result-list">
         {patients.map((patient) => (
           <button key={patient.id} onClick={() => openPatient(patient.id)}>
             <strong>{patient.fullName}</strong>
             <span className="mono">{patient.patientNo ?? patient.id}</span>
-            <span>{age(patient.dob)}/{patient.sex}</span>
-            <span>Last consult: {patient.lastVisit}</span>
+            <span>DOB {patient.dob}</span>
+            <span>{receptionist ? patient.contact || "No phone recorded" : `Last consult: ${patient.lastVisit}`}</span>
           </button>
         ))}
       </section>
@@ -809,23 +845,23 @@ function PatientSearch({ openPatient, patients, query, setQuery }: { openPatient
   );
 }
 
-function NewPatientForm({ createPatient }: { createPatient: (formData: FormData) => void }) {
+function NewPatientForm({ createPatient, receptionist }: { createPatient: (formData: FormData) => void; receptionist: boolean }) {
   return (
     <section className="page-stack">
       <PageTitle title="New Patient" detail="Essential demographics only. Clinical profile can be completed from the chart." />
       <form action={createPatient} className="card form-card">
         <div className="form-grid">
-          <label>Full name<input name="fullName" placeholder="Family name, Given name" /></label>
-          <label>DOB<input name="dob" type="date" defaultValue="1990-01-01" /></label>
-          <label>Sex<select name="sex" defaultValue="M"><option>M</option><option>F</option></select></label>
+          <label>Full name<input name="fullName" required placeholder="Family name, Given name" /></label>
+          <label>DOB<input name="dob" type="date" required /></label>
+          <label>Sex<select name="sex" required defaultValue=""><option value="">Select</option><option>M</option><option>F</option></select></label>
           <label>Civil status<input name="civilStatus" placeholder="Single, married..." /></label>
           <label>Contact<input name="contact" placeholder="Mobile number" /></label>
-          <label>Email<input name="email" placeholder="Patient portal email" /></label>
+          <label>Email<input name="email" type="email" /></label>
           <label>Occupation<input name="occupation" /></label>
-          <label>Weight<input name="weight" placeholder="kg" /></label>
-          <label>Height<input name="height" placeholder="cm" /></label>
+          {!receptionist && <><label>Weight<input name="weight" placeholder="kg" /></label>
+          <label>Height<input name="height" placeholder="cm" /></label></>}
           <label className="span-2">Address<input name="address" /></label>
-          <label className="span-2">Allergies<input name="allergies" placeholder="Free text, e.g. Penicillin, shrimp" /></label>
+          {!receptionist && <label className="span-2">Allergy note<input name="allergies" /></label>}
         </div>
         <div className="form-actions">
           <button className="primary-button" type="submit">Create chart</button>
@@ -835,40 +871,39 @@ function NewPatientForm({ createPatient }: { createPatient: (formData: FormData)
   );
 }
 
-function ChartView({ patient, startConsult, updatePatient }: { patient: Patient; startConsult: () => void; updatePatient: (patch: Partial<Patient>) => void }) {
-  const bmi = calculateBmi(patient.weight, patient.height);
+function MedicalHistory({ patient, save }: { patient: Patient; save: (patch: Partial<Patient>) => Promise<void> }) {
+  const [values, setValues] = useState(patient);
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const patch = (data: Partial<Patient>) => setValues((current) => ({ ...current, ...data }));
+  const bmi = calculateBmi(values.weight, values.height);
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true); setNotice("");
+    try {
+      const { pmh, pmhOther, psh, family, smoking, alcohol, weight, height, vaccination } = values;
+      await save({ pmh, pmhOther, psh, family, smoking, alcohol, weight, height, vaccination });
+      setNotice("Medical history saved.");
+    } catch (error) { setNotice((error as Error).message); }
+    finally { setBusy(false); }
+  }
   return (
-    <section className="page-stack">
-      <StickyPatientHeader patient={patient} />
-      <div className="two-column">
-        <SimpleCard title="Demographics">
+    <form className="clinic-form" onSubmit={submit}>
+          <fieldset><legend>Past medical conditions</legend><CheckGrid keys={pmhKeys} values={values.pmh} toggle={(key) => patch({ pmh: { ...values.pmh, [key]: !values.pmh[key] } })} /></fieldset>
+          {values.pmh.Others && <label>Other conditions<input value={values.pmhOther} onChange={(event) => patch({ pmhOther: event.target.value })} /></label>}
+          <label>Surgical history<textarea value={values.psh} onChange={(event) => patch({ psh: event.target.value })} /></label>
+          <fieldset><legend>Family history</legend><CheckGrid keys={familyKeys} values={values.family} toggle={(key) => patch({ family: { ...values.family, [key]: !values.family[key] } })} /></fieldset>
           <div className="form-grid">
-            <label>Full name<input value={patient.fullName} onChange={(event) => updatePatient({ fullName: event.target.value })} /></label>
-            <label>DOB<input type="date" value={patient.dob} onChange={(event) => updatePatient({ dob: event.target.value })} /></label>
-            <label>Sex<select value={patient.sex} onChange={(event) => updatePatient({ sex: event.target.value as "M" | "F" })}><option>M</option><option>F</option></select></label>
-            <label>Civil status<input value={patient.civilStatus} onChange={(event) => updatePatient({ civilStatus: event.target.value })} /></label>
-            <label>Contact<input value={patient.contact} onChange={(event) => updatePatient({ contact: event.target.value })} /></label>
-            <label>Occupation<input value={patient.occupation} onChange={(event) => updatePatient({ occupation: event.target.value })} /></label>
-            <label className="span-2">Address<input value={patient.address} onChange={(event) => updatePatient({ address: event.target.value })} /></label>
+            <label>Smoking<select value={values.smoking} onChange={(event) => patch({ smoking: event.target.value as Patient["smoking"] })}><option>None</option><option>Former</option><option>Current</option></select></label>
+            <label>Alcohol<select value={values.alcohol} onChange={(event) => patch({ alcohol: event.target.value as Patient["alcohol"] })}><option>None</option><option>Occasional</option><option>Regular</option></select></label>
+            <label>Weight (kg)<input value={values.weight} onChange={(event) => patch({ weight: event.target.value })} /></label>
+            <label>Height (cm)<input value={values.height} onChange={(event) => patch({ height: event.target.value })} /></label>
           </div>
-        </SimpleCard>
-        <SimpleCard title="Clinical Profile" action={<button className="primary-button" onClick={startConsult}>Start consult</button>}>
-          <label>Allergies<input value={patient.allergies} onChange={(event) => updatePatient({ allergies: event.target.value })} /></label>
-          <CheckGrid keys={pmhKeys} values={patient.pmh} toggle={(key) => updatePatient({ pmh: { ...patient.pmh, [key]: !patient.pmh[key] } })} />
-          {patient.pmh.Others && <label>Others<input value={patient.pmhOther} onChange={(event) => updatePatient({ pmhOther: event.target.value })} /></label>}
-          <label>PSH<textarea value={patient.psh} onChange={(event) => updatePatient({ psh: event.target.value })} /></label>
-          <CheckGrid keys={familyKeys} values={patient.family} toggle={(key) => updatePatient({ family: { ...patient.family, [key]: !patient.family[key] } })} />
-          <div className="form-grid">
-            <label>Smoking<select value={patient.smoking} onChange={(event) => updatePatient({ smoking: event.target.value as Patient["smoking"] })}><option>None</option><option>Former</option><option>Current</option></select></label>
-            <label>Alcohol<select value={patient.alcohol} onChange={(event) => updatePatient({ alcohol: event.target.value as Patient["alcohol"] })}><option>None</option><option>Occasional</option><option>Regular</option></select></label>
-            <label>Weight<input value={patient.weight} onChange={(event) => updatePatient({ weight: event.target.value })} /></label>
-            <label>Height<input value={patient.height} onChange={(event) => updatePatient({ height: event.target.value })} /></label>
-          </div>
-          <p className="data-line">BMI <span className="mono">{bmi || "Auto"}</span></p>
-          <label>Vaccination<input value={patient.vaccination} onChange={(event) => updatePatient({ vaccination: event.target.value })} /></label>
-        </SimpleCard>
-      </div>
-    </section>
+          <p className="data-line">BMI <span className="mono">{bmi || "-"}</span></p>
+          <label>Vaccination<input value={values.vaccination} onChange={(event) => patch({ vaccination: event.target.value })} /></label>
+          {notice && <p role="status">{notice}</p>}
+          <footer><button className="primary-button" type="submit" disabled={busy}>Save medical history</button></footer>
+    </form>
   );
 }
 
@@ -876,6 +911,7 @@ function ConsultView({
   addOrder,
   addPrescription,
   draft,
+  isBusy,
   panel,
   patient,
   saveAll,
@@ -885,23 +921,41 @@ function ConsultView({
   addOrder: (name: string) => void;
   addPrescription: (template: Prescription) => void;
   draft: Consult;
+  isBusy: boolean;
   panel: Panel;
   patient: Patient;
-  saveAll: () => void;
+  saveAll: (sign: boolean) => void;
   setPanel: (panel: Panel) => void;
   updateDraft: (patch: Partial<Consult>) => void;
 }) {
+  const [safety, setSafety] = useState<{ patientId: string; chart?: ClinicalChart; failed?: boolean }>();
+  useEffect(() => {
+    let active = true;
+    void clinicFetch<{ chart: ClinicalChart }>(`/api/chart?patientId=${encodeURIComponent(patient.id)}`)
+      .then(({ chart }) => { if (active) setSafety({ patientId: patient.id, chart }); })
+      .catch(() => { if (active) setSafety({ patientId: patient.id, failed: true }); });
+    return () => { active = false; };
+  }, [patient.id]);
+  const currentSafety = safety?.patientId === patient.id ? safety : null;
+  const severeAllergies = currentSafety?.chart?.allergies.filter((row) => row.severity === "Severe" && row.status === "Active") ?? [];
+  const safetyMessage = severeAllergies.length ? `Severe allergies: ${severeAllergies.map((row) => row.reaction ? `${row.allergen} (${row.reaction})` : row.allergen).join("; ")}`
+    : currentSafety?.failed ? "Structured allergy information is unavailable. Verify the chart before prescribing."
+      : patient.allergies ? `Legacy allergy note: ${patient.allergies}` : "";
   return (
     <>
       <section className="consult-layout">
         <div className="consult-main page-stack">
           <StickyPatientHeader patient={patient} />
+          {safetyMessage && <p className={severeAllergies.length || currentSafety?.failed ? "clinic-error" : "clinic-feedback"}>{safetyMessage}</p>}
           <SimpleCard
             title="Fast SOAP"
             action={
               <div className="card-actions">
                 <button className="secondary-button" onClick={() => window.print()}>Print Paper</button>
-                <button className="primary-button" onClick={saveAll}>Save All</button>
+                {draft.saved ? <span className="clinic-flag">Signed</span> : <>
+                  <button className="secondary-button" disabled={isBusy} onClick={() => saveAll(false)}>Save draft</button>
+                  <button className="primary-button" disabled={isBusy} onClick={() => { if (window.confirm("Sign this encounter? Signed notes are read-only.")) saveAll(true); }}>Sign encounter</button>
+                </>}
               </div>
             }
           >
@@ -917,6 +971,7 @@ function ConsultView({
               <span>{draft.labs.filter((order) => order.type === "imaging").length} imaging</span>
               <span>{draft.certificateGenerated ? "Certificate ready" : "No certificate"}</span>
             </div>
+            <fieldset disabled={draft.saved} className="clinic-form">
             <div className="chips">
               {["Fever", "Cough", "Headache", "Follow-up", "Chest pain", "Other"].map((chip) => (
                 <button key={chip} onClick={() => updateDraft({ chiefComplaint: chip === "Other" ? "" : chip })}>{chip}</button>
@@ -932,10 +987,12 @@ function ConsultView({
             </div>
             <label>Assessment<input value={draft.assessment} onChange={(event) => updateDraft({ assessment: event.target.value })} /></label>
             <label>Plan<textarea value={draft.plan} onChange={(event) => updateDraft({ plan: event.target.value })} /></label>
+            </fieldset>
           </SimpleCard>
         </div>
         <aside className="quick-panel">
           <h2>Quick Actions</h2>
+          <fieldset disabled={draft.saved} className="consult-tools">
           {[
             ["prescription", "+ Prescription"],
             ["lab", "+ Lab"],
@@ -945,6 +1002,7 @@ function ConsultView({
             ["follow-up", "+ Follow-up"],
           ].map(([key, label]) => <button className={panel === key ? "active" : ""} key={key} onClick={() => setPanel(key as Panel)}>{label}</button>)}
           <SlideOver panel={panel} draft={draft} addOrder={addOrder} addPrescription={addPrescription} updateDraft={updateDraft} />
+          </fieldset>
         </aside>
       </section>
       <PrintableConsult patient={patient} consult={draft} />
@@ -1186,15 +1244,6 @@ function TodayConsults({ consults, open, patients }: { consults: Consult[]; open
   );
 }
 
-function FollowUps({ appointments, patients, updateAppointment }: { appointments: AppointmentRequest[]; patients: Patient[]; updateAppointment: (id: string, status: Status) => void }) {
-  return (
-    <section className="page-stack">
-      <PageTitle title="Pending Follow-ups" detail="Patient-initiated requests land here." />
-      <AppointmentTable appointments={appointments} patients={patients} updateAppointment={updateAppointment} />
-    </section>
-  );
-}
-
 function StaffAccounts({ currentUserId, onNotice }: { currentUserId?: string; onNotice: (text: string) => void }) {
   const [staff, setStaff] = useState<StaffUser[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -1277,7 +1326,7 @@ function StaffAccounts({ currentUserId, onNotice }: { currentUserId?: string; on
           <div className="form-grid">
             <label className="span-2">Name<input name="displayName" placeholder="Dr. First Last" required /></label>
             <label className="span-2">Email<input name="email" type="email" placeholder="doctor@clinic.com" required /></label>
-            <label>Role<select name="role" defaultValue="DOCTOR"><option value="DOCTOR">Doctor</option><option value="ADMIN">Admin</option></select></label>
+            <label>Role<select name="role" defaultValue="DOCTOR"><option value="DOCTOR">Doctor</option><option value="RECEPTIONIST">Receptionist</option><option value="ADMIN">Admin</option></select></label>
             <label>Password<input name="password" type="password" minLength={8} placeholder="Temporary password" required /></label>
             <label className="check-line span-2"><input name="mfaEnabled" type="checkbox" />Mark MFA required</label>
           </div>
@@ -1297,7 +1346,7 @@ function StaffAccounts({ currentUserId, onNotice }: { currentUserId?: string; on
                 <tr className={user.disabledAt ? "muted-row" : ""} key={user.id}>
                   <td>{user.displayName}</td>
                   <td>{user.email}</td>
-                  <td><Badge label={user.role === "ADMIN" ? "Admin" : "Doctor"} status={user.role === "ADMIN" ? "Completed" : "Scheduled"} /></td>
+                  <td><Badge label={user.role === "ADMIN" ? "Admin" : user.role === "RECEPTIONIST" ? "Receptionist" : "Doctor"} status={user.role === "ADMIN" ? "Completed" : "Scheduled"} /></td>
                   <td><Badge label={user.disabledAt ? "Inactive" : "Active"} status={user.disabledAt ? "Cancelled" : "Completed"} /></td>
                   <td>{user.mfaEnabled ? "Required" : "Optional"}</td>
                   <td className="mono">{formatDate(user.createdAt)}</td>
@@ -1357,8 +1406,8 @@ function CheckGrid<T extends string>({ keys, toggle, values }: { keys: T[]; togg
   return <div className="check-grid">{keys.map((key) => <label key={key}><input type="checkbox" checked={values[key]} onChange={() => toggle(key)} />{key}</label>)}</div>;
 }
 
-function AppointmentTable({ appointments, patients, updateAppointment }: { appointments: AppointmentRequest[]; patients: Patient[]; updateAppointment?: (id: string, status: Status) => void }) {
-  return <table><thead><tr><th>Date</th><th>Time</th><th>Patient</th><th>Reason</th><th>Status</th><th></th></tr></thead><tbody>{appointments.map((item) => <tr key={item.id}><td className="mono">{item.preferredDate}</td><td className="mono">{item.preferredTime || "Any"}</td><td>{patients.length ? patientName(patients, item.patientId) : "You"}</td><td>{item.reason}</td><td><Badge label={item.status} status={item.status} /></td><td>{updateAppointment && <div className="row-actions"><button onClick={() => updateAppointment(item.id, "Scheduled")}>Approve</button><button onClick={() => updateAppointment(item.id, "Completed")}>Done</button><button onClick={() => updateAppointment(item.id, "Cancelled")}>Cancel</button></div>}</td></tr>)}</tbody></table>;
+function AppointmentTable({ appointments, patients }: { appointments: AppointmentRequest[]; patients: Patient[] }) {
+  return <table><thead><tr><th>Date</th><th>Time</th><th>Patient</th><th>Reason</th><th>Status</th></tr></thead><tbody>{appointments.map((item) => <tr key={item.id}><td className="mono">{item.preferredDate}</td><td className="mono">{item.preferredTime || "Any"}</td><td>{patients.length ? patientName(patients, item.patientId) : "You"}</td><td>{item.reason || item.visitType}</td><td><Badge label={statusLabels[item.status]} status={item.status} /></td></tr>)}</tbody></table>;
 }
 
 function EditablePrescriptionList({
@@ -1455,6 +1504,7 @@ async function apiJson<T>(url: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(url, {
     ...init,
     credentials: "include",
+    cache: "no-store",
     headers: {
       "Content-Type": "application/json",
       ...(init.headers ?? {}),
@@ -1484,7 +1534,8 @@ function cloneRx(rx: Prescription): Prescription {
 }
 
 function newConsult(patientId: string): Consult {
-  return { ...initialConsult, id: makeId("ENC"), patientId, dateTime: "Jul 2, 2026 09:00 AM", chiefComplaint: "", subjective: "", objective: "", assessment: "", plan: "", labs: [], prescriptions: [], certificateGenerated: false, saved: false };
+  const now = new Date();
+  return { ...initialConsult, id: makeId("ENC"), patientId, dateTime: now.toLocaleString(), dateTimeIso: now.toISOString(), chiefComplaint: "", subjective: "", objective: "", assessment: "", plan: "", labs: [], prescriptions: [], certificateRecommendation: "", certificateGenerated: false, referral: "", followUpDate: "", saved: false };
 }
 
 function upsertConsult(consults: Consult[], consult: Consult) {
@@ -1501,7 +1552,15 @@ function plainDiagnosis(value: string) {
 }
 
 function formatLabel(value: string) {
-  return value.replace(/([a-z])([A-Z])/g, "$1 $2");
+  return ({ Search: "Patients", Chart: "Patient Record" } as Record<string, string>)[value] || value.replace(/([a-z])([A-Z])/g, "$1 $2");
+}
+
+function staffViewFromLocation(role: Role): DoctorView {
+  const view = new URLSearchParams(window.location.search).get("view");
+  if (view === "chart") return "Chart";
+  if (view === "patients") return "Search";
+  if (view === "scheduler" || role === "RECEPTIONIST") return "Scheduler";
+  return "Dashboard";
 }
 
 function formatDate(value: string) {
@@ -1519,7 +1578,7 @@ function calculateBmi(weight: string, height: string) {
 
 function age(dob: string) {
   const birth = new Date(dob);
-  const now = new Date("2026-07-02");
+  const now = new Date();
   let years = now.getFullYear() - birth.getFullYear();
   const month = now.getMonth() - birth.getMonth();
   if (month < 0 || (month === 0 && now.getDate() < birth.getDate())) years -= 1;

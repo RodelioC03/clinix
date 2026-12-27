@@ -12,6 +12,7 @@ enum Role {
   ADMIN
   DOCTOR
   PATIENT
+  RECEPTIONIST
 }
 
 enum Sex {
@@ -24,6 +25,10 @@ enum AppointmentStatus {
   Scheduled
   Completed
   Cancelled
+  Confirmed
+  Arrived
+  InVisit
+  NoShow
 }
 
 model User {
@@ -38,6 +43,7 @@ model User {
   updatedAt    DateTime  @updatedAt
   sessions     Session[]
   patient      Patient?
+  bookings     Appointment[] @relation("AppointmentProvider")
 }
 
 model Session {
@@ -63,6 +69,14 @@ model Patient {
   contact      String         @default("")
   address      String         @default("")
   occupation   String         @default("")
+  preferredName String        @default("")
+  email         String        @default("")
+  language      String        @default("")
+  contactPreference String    @default("")
+  emergencyName String        @default("")
+  emergencyRelationship String @default("")
+  emergencyPhone String       @default("")
+  clinical      Json          @default("{}")
   allergies    String         @default("")
   pmh          Json
   pmhOther     String         @default("")
@@ -103,6 +117,7 @@ model Consult {
   referral                  String   @default("")
   followUpDate              DateTime?
   saved                     Boolean  @default(true)
+  clinicianName             String   @default("")
   createdAt                 DateTime @default(now())
   updatedAt                 DateTime @updatedAt
   patient                   Patient  @relation(fields: [patientId], references: [id], onDelete: Cascade)
@@ -118,13 +133,25 @@ model Appointment {
   preferredTime String            @default("")
   reason        String            @default("")
   status        AppointmentStatus @default(Pending)
+  providerId    String?
+  visitType     String            @default("")
+  location      String            @default("")
+  room          String            @default("")
+  duration      Int               @default(30)
+  administrativeNote String      @default("")
+  reminderPreference String      @default("None")
+  reminderStatus String          @default("Not sent")
+  cancellationReason String      @default("")
+  revision      Int               @default(0)
   createdAt     DateTime          @default(now())
   updatedAt     DateTime          @updatedAt
   patient       Patient           @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  provider      User?             @relation("AppointmentProvider", fields: [providerId], references: [id], onDelete: SetNull)
 
   @@index([patientId])
   @@index([status])
   @@index([preferredDate])
+  @@index([providerId, preferredDate])
 }
 
 model AuditLog {

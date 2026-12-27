@@ -165,6 +165,23 @@ http://127.0.0.1:3001/
 
 Patient accounts can self-register from the login screen. Doctor and admin accounts are created by an admin from the in-app Staff page.
 
+The Staff page also supports the Receptionist role. Receptionists can register patients,
+edit demographics, and manage bookings without receiving clinical chart data. Doctors
+can open the full Patient Record, sign an encounter, and work with their own schedule.
+
+## Patient Record and Scheduler
+
+After upgrading an existing database, run `npm.cmd run deploy:migrate` before starting
+the new app. The chart includes demographics, allergies, medications, problems,
+encounters, manually recorded results, and appointment history. Signed encounters
+are read-only. The scheduler has Day, Week, and List views; booking changes are
+validated against provider, patient, and room conflicts. Reminder delivery is manual.
+
+To smoke-test a local migration and verify access controls, start the app on port
+3001, then run `npm.cmd run test:clinic` in a second terminal. The test creates and
+removes synthetic records and refuses a non-loopback database configuration. It does
+not run against a hosted clinic database.
+
 For a new database, create the first admin with:
 
 ```powershell
