@@ -32,7 +32,11 @@ export async function createSession(userId: string) {
 }
 
 export async function getSession(request: Request): Promise<SessionContext | null> {
-  const token = readCookie(request.headers.get("cookie") ?? "", SESSION_COOKIE);
+  return getSessionFromCookie(request.headers.get("cookie") ?? "");
+}
+
+export async function getSessionFromCookie(cookie: string): Promise<SessionContext | null> {
+  const token = readCookie(cookie, SESSION_COOKIE);
   if (!token) return null;
 
   const tokenHash = await hashToken(token);

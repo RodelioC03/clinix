@@ -1,12 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { ExternalLink, Files, Plus, Printer } from "lucide-react";
 import { PatientRecord } from "./patient-record";
 import { Scheduler } from "./scheduler";
-import { clinicFetch } from "./clinic-ui";
+import { clinicFetch, FormDrawer } from "./clinic-ui";
 import type { ClinicalChart } from "@/lib/chart";
 import { statusLabels } from "@/lib/clinic";
 import type { AppointmentEntry, BookingStatus } from "@/lib/clinic";
+import { canIssueDocuments, documentContent, documentKinds, documentTitles } from "@/lib/encounter-documents";
 
 type Role = "DOCTOR" | "ADMIN" | "PATIENT" | "RECEPTIONIST";
 type DoctorView = "Dashboard" | "Search" | "NewPatient" | "Chart" | "Consult" | "Today" | "Scheduler" | "Staff" | "Settings";
@@ -928,6 +930,8 @@ function ConsultView({
   setPanel: (panel: Panel) => void;
   updateDraft: (patch: Partial<Consult>) => void;
 }) {
+  const [documentsEncounter, setDocumentsEncounter] = useState<string | null>(null);
+  const documentsOpen = documentsEncounter === draft.id;
   const [safety, setSafety] = useState<{ patientId: string; chart?: ClinicalChart; failed?: boolean }>();
   useEffect(() => {
     let active = true;
@@ -951,7 +955,8 @@ function ConsultView({
             title="Fast SOAP"
             action={
               <div className="card-actions">
-                <button className="secondary-button" onClick={() => window.print()}>Print Paper</button>
+                <button className="secondary-button document-action" onClick={() => setDocumentsEncounter(draft.id)}><Files size={15} /> Documents</button>
+                <button className="secondary-button document-action" onClick={() => window.print()}><Printer size={15} /> Print encounter</button>
                 {draft.saved ? <span className="clinic-flag">Signed</span> : <>
                   <button className="secondary-button" disabled={isBusy} onClick={() => saveAll(false)}>Save draft</button>
                   <button className="primary-button" disabled={isBusy} onClick={() => { if (window.confirm("Sign this encounter? Signed notes are read-only.")) saveAll(true); }}>Sign encounter</button>
@@ -969,7 +974,7 @@ function ConsultView({
               <span>{draft.prescriptions.length} prescriptions</span>
               <span>{draft.labs.filter((order) => order.type === "lab").length} labs</span>
               <span>{draft.labs.filter((order) => order.type === "imaging").length} imaging</span>
-              <span>{draft.certificateGenerated ? "Certificate ready" : "No certificate"}</span>
+              <span>{draft.certificateRecommendation.trim() ? "Certificate recommendation recorded" : "No certificate recommendation"}</span>
             </div>
             <fieldset disabled={draft.saved} className="clinic-form">
             <div className="chips">
@@ -1001,10 +1006,29 @@ function ConsultView({
             ["referral", "+ Referral"],
             ["follow-up", "+ Follow-up"],
           ].map(([key, label]) => <button className={panel === key ? "active" : ""} key={key} onClick={() => setPanel(key as Panel)}>{label}</button>)}
-          <SlideOver panel={panel} draft={draft} addOrder={addOrder} addPrescription={addPrescription} updateDraft={updateDraft} />
+          <SlideOver key={panel} panel={panel} draft={draft} addOrder={addOrder} addPrescription={addPrescription} updateDraft={updateDraft} />
           </fieldset>
         </aside>
       </section>
+      {documentsOpen && <FormDrawer title="Encounter documents" close={() => setDocumentsEncounter(null)}>
+        <div className="clinic-feedback"><strong>{patient.fullName}</strong><br />MRN {patient.patientNo ?? patient.id} · {draft.encounterNo ?? "Unsaved encounter"}</div>
+        {!canIssueDocuments(draft.saved, draft.clinicianName) && <p className="clinic-feedback" role="status">
+          {draft.saved ? "This older encounter has no recorded signing clinician. Standalone documents are unavailable." : "Sign the encounter to open its print-ready documents."}
+        </p>}
+        <ul className="document-list">
+          {documentKinds.map((kind) => {
+            const content = documentContent(kind, draft);
+            return <li key={kind}>
+              <div><strong>{documentTitles[kind]}</strong>{!content.ok && <p>{content.reason}</p>}</div>
+              {content.ok && canIssueDocuments(draft.saved, draft.clinicianName) &&
+                <a className="secondary-button document-action" href={`/encounters/${encodeURIComponent(draft.id)}/documents/${kind}`}
+                  target="_blank" rel="noopener noreferrer" aria-label={`Open ${documentTitles[kind]} in a new tab`}>
+                  Open <ExternalLink size={14} />
+                </a>}
+            </li>;
+          })}
+        </ul>
+      </FormDrawer>}
       <PrintableConsult patient={patient} consult={draft} />
     </>
   );
@@ -1084,8 +1108,8 @@ function PrintableConsult({ consult, patient }: { consult: Consult; patient: Pat
 
       <footer className="print-signature">
         <div>
-          <strong>Dr. Maria Reyes</strong>
-          <span>Attending Physician</span>
+          <strong>{consult.saved ? consult.clinicianName || "Clinician not recorded" : "Draft: not signed"}</strong>
+          {consult.saved && <span>Clinician</span>}
         </div>
       </footer>
     </article>
@@ -1119,6 +1143,9 @@ function SlideOver({
         <div className="suggestions">
           {matchingDrugs.map((rx) => <button key={rx.id} onClick={() => addPrescription(rx)}>{rx.drug} {rx.dose} {rx.frequency}</button>)}
         </div>
+        <button type="button" className="secondary-button document-action" onClick={() =>
+          addPrescription({ id: "", drug: "", dose: "", frequency: "", duration: "", sig: "", quantity: "", dateIssued: "" })
+        }><Plus size={15} /> Add custom medication</button>
         <EditablePrescriptionList
           items={draft.prescriptions}
           remove={(id) => updateDraft({ prescriptions: draft.prescriptions.filter((rx) => rx.id !== id) })}
@@ -1152,9 +1179,7 @@ function SlideOver({
   if (panel === "certificate") {
     return (
       <div className="panel-body">
-        <p className="meta">Auto-filled from consult: patient, age, date, complaint, diagnosis.</p>
-        <label>Recommendation<input value={draft.certificateRecommendation} onChange={(event) => updateDraft({ certificateRecommendation: event.target.value })} /></label>
-        <button className="secondary-button" onClick={() => { updateDraft({ certificateGenerated: true }); window.print(); }}>Generate PDF</button>
+        <label>Recommendation<textarea value={draft.certificateRecommendation} onChange={(event) => updateDraft({ certificateRecommendation: event.target.value })} /></label>
       </div>
     );
   }

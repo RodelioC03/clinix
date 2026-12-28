@@ -3,7 +3,9 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 
-const base = "http://127.0.0.1:3001";
+const port = Number(process.env.CLINIX_TEST_PORT ?? "3001");
+assert.ok(Number.isInteger(port) && port > 0 && port <= 65535);
+const base = `http://127.0.0.1:${port}`;
 for (const key of ["DATABASE_URL", "DIRECT_URL"]) {
   const url = new URL(process.env[key]);
   if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) throw new Error("This test only runs against local PostgreSQL.");
@@ -82,16 +84,47 @@ try {
   const { json: { consult } } = await api("/api/consults", 200, { ...clinical, method: "POST",
     body: { patientId: first.id, assessment: "Synthetic encounter", sign: false } });
   assert.equal(consult.saved, false);
+  const documentPath = (kind) => `/encounters/${consult.id}/documents/${kind}`;
+  const viewDocument = (kind, cookie = session.DOCTOR) => fetch(base + documentPath(kind), { headers: cookie ? { Cookie: cookie } : {} });
+  assert.equal((await viewDocument("diagnosis")).status, 404);
   const { json: patientState } = await api("/api/app-state", 200, { cookie: session.PATIENT });
   assert.equal(patientState.consults.some((row) => row.id === consult.id), false);
   const { json: { consult: signed } } = await api("/api/consults", 200, { ...clinical, method: "POST",
-    body: { id: consult.id, patientId: first.id, assessment: "Synthetic encounter", sign: true } });
+    body: { id: consult.id, patientId: first.id, assessment: "Synthetic encounter", plan: "Synthetic care plan",
+      referral: "Synthetic referral", certificateRecommendation: "Synthetic recommendation",
+      prescriptions: [{ drug: "Synthetic medication", dose: "Recorded dose", sig: "Recorded directions", quantity: "Recorded quantity" }],
+      labs: [{ name: "Synthetic laboratory order", type: "lab" }, { name: "Synthetic imaging order", type: "imaging" }],
+      sign: true } });
   assert.equal(signed.saved, true);
   await api("/api/consults", 409, { ...clinical, method: "POST", body: { id: consult.id, patientId: first.id } });
   const { json: desk } = await api("/api/app-state", 200, reception);
   assert.equal(desk.consults.length, 0);
   assert.ok(desk.patients.every((row) => !("allergies" in row) && !("pmh" in row) && !("clinical" in row)));
   console.log("PASS: role restrictions, demographics, allergies, critical-result follow-up, and draft/sign permissions");
+  for (const [kind, expected] of [
+    ["prescription", "Synthetic medication"], ["diagnosis", "Synthetic encounter"],
+    ["certificate", "Synthetic recommendation"], ["referral", "Synthetic referral"],
+    ["lab-request", "Synthetic laboratory order"], ["imaging-request", "Synthetic imaging order"],
+  ]) {
+    const response = await viewDocument(kind);
+    assert.equal(response.status, 200);
+    const cache = response.headers.get("cache-control") ?? "";
+    // Next.js dev overrides Cache-Control; production must prevent storage.
+    assert.match(cache, process.env.CLINIX_TEST_PRODUCTION ? /no-store/i : /no-store|no-cache, must-revalidate/i);
+    assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+    const html = await response.text();
+    assert.ok(html.includes(expected));
+    assert.ok(html.includes("Synthetic DOCTOR"));
+    assert.ok(!html.includes("Clinic workspace"));
+    if (kind === "certificate") assert.ok(!html.includes("Synthetic encounter") && !html.includes("Synthetic medication"));
+    if (kind === "lab-request") assert.ok(!html.includes("Synthetic imaging order"));
+  }
+  for (const cookie of ["", session.RECEPTIONIST, session.PATIENT]) assert.equal((await viewDocument("diagnosis", cookie)).status, 404);
+  assert.equal((await viewDocument("invalid")).status, 404);
+  const { json: { consult: incompleteNote } } = await api("/api/consults", 200, { ...clinical, method: "POST",
+    body: { patientId: first.id, assessment: "Synthetic second encounter", prescriptions: [{ drug: "Incomplete" }], sign: true } });
+  assert.equal((await fetch(base + `/encounters/${incompleteNote.id}/documents/prescription`, { headers: { Cookie: session.DOCTOR } })).status, 404);
+  console.log("PASS: six private document templates, print content isolation, and missing-data checks");
 
   const booking = { patientId: first.id, providerId: doctor.id, preferredDate: date, preferredTime: "09:00", duration: 30,
     visitType: "Consultation", location: "Synthetic Clinic", room: "Room A" };

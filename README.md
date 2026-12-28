@@ -222,6 +222,13 @@ npm.cmd run build
 
 ## Printing
 
+On a signed encounter, choose **Documents** to open a standalone prescription,
+diagnosis summary, medical certificate, referral letter, or lab/imaging request.
+Each opens in its own tab for **Print / Save PDF**. The templates only use
+recorded encounter fields; the certificate does not automatically include the
+diagnosis. Prescriptions require a medication name, dose, directions and
+quantity. Review each output before signing or releasing it to the patient.
+
 The consultation page has a print-only paper view. When you print from the consult screen, the app hides navigation, buttons, side panels, and web UI controls so only the clinical paper is printed.
 
 ## Notes
