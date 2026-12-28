@@ -1091,7 +1091,7 @@ function PrintableConsult({ consult, patient }: { consult: Consult; patient: Pat
           {[...labOrders, ...imagingOrders].map((order) => (
             <div key={order.id} className="print-order">
               <strong>{order.name}</strong>
-              {order.fields.map((field) => <span key={field.label}>{field.label}: {field.value || "--"} {field.unit ?? ""} {field.range ? `(${field.range})` : ""}</span>)}
+              {orderFields(order).map((field) => <span key={field.label}>{field.label}: {field.value || "--"} {field.unit ?? ""} {field.range ? `(${field.range})` : ""}</span>)}
             </div>
           ))}
         </section>
@@ -1166,7 +1166,7 @@ function SlideOver({
           updateField={(orderId, fieldIndex, value) => updateDraft({
             labs: draft.labs.map((order) => order.id === orderId ? {
               ...order,
-              fields: order.fields.map((field, index) => index === fieldIndex ? { ...field, value } : field),
+              fields: orderFields(order).map((field, index) => index === fieldIndex ? { ...field, value } : field),
             } : order),
           })}
           remove={(orderId) => updateDraft({ labs: draft.labs.filter((order) => order.id !== orderId) })}
@@ -1480,7 +1480,7 @@ function EditableOrderList({
         <article key={order.id} className="editable-item">
           <header><strong>{order.name}</strong><button className="text-button" onClick={() => remove(order.id)}>Remove</button></header>
           <div className="result-grid">
-            {order.fields.map((field, index) => (
+            {orderFields(order).map((field, index) => (
               <label key={field.label}>
                 {field.label}
                 <input value={field.value} onChange={(event) => updateField(order.id, index, event.target.value)} />
@@ -1551,7 +1551,11 @@ function tickFamily(enabled: FamilyKey[]): Record<FamilyKey, boolean> {
 }
 
 function cloneOrder(order: LabOrder): LabOrder {
-  return { ...order, id: makeId(order.type === "lab" ? "LAB" : "IMG"), fields: order.fields.map((field) => ({ ...field })) };
+  return { ...order, id: makeId(order.type === "lab" ? "LAB" : "IMG"), fields: orderFields(order).map((field) => ({ ...field })) };
+}
+
+function orderFields(order: LabOrder) {
+  return Array.isArray(order.fields) ? order.fields : [];
 }
 
 function cloneRx(rx: Prescription): Prescription {
